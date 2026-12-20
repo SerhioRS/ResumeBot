@@ -1,0 +1,58 @@
+services:
+  # ---------- База данных ----------
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      # Значения подставляются из вашего .env (compose читает его автоматически)
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+    volumes:
+      # Именованный том: данные переживут пересоздание контейнера.
+      # Без него при "docker compose down" вся база пропадёт.
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # Порт открыт только на вашем компьютере (127.0.0.1), не наружу.
+      # Нужен, чтобы подключаться DBeaver'ом или запускать go run локально.
+      # На сервере эту строку лучше удалить.
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      # Проверка, что Postgres реально готов принимать подключения.
+      # Без неё приложение может стартовать раньше базы и упасть.
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---------- Миграции (одноразовый контейнер) ----------
+  migrate:
+    build: .
+    # init создаёт служебные таблицы bun (если их ещё нет), up применяет новые миграции
+    command: ["sh", "-c", "./migrate init && ./migrate up"]
+    env_file: .env
+    environment:
+      # Внутри docker-сети база доступна по имени сервиса "db", а не localhost.
+      # Блок environment приоритетнее env_file, поэтому эти значения победят.
+      DB_HOST: db
+      DB_PORT: "5432"
+    depends_on:
+      db:
+        condition: service_healthy # ждём, пока база пройдёт healthcheck
+    restart: "no" # отработал и завершился, перезапускать не нужно
+
+  # ---------- Сам бот ----------
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env # TELEGRAM_TOKEN, GEMINI_API_KEY, GEMINI_MODEL и т.д.
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+    depends_on:
+      migrate:
+        # Бот стартует только после успешного завершения миграций
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
